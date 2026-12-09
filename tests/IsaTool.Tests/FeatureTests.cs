@@ -1,5 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using IsaTool.App.Features.Decoders;
 using IsaTool.App.Features.Http;
@@ -7,6 +9,9 @@ using IsaTool.App.Features.LogViewer;
 using IsaTool.App.Features.PortScan;
 using IsaTool.Core.Hosts;
 using IsaTool.Core.Settings;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
 
 namespace IsaTool.Tests;
 
@@ -79,18 +84,100 @@ public class FeatureTests
             }
         });
 
-        var result = await HttpProbe.SendAsync(new HttpProbeRequest($"http://127.0.0.1:{port}/a"));
+        var result = await HttpProbeService.SendAsync(new HttpProbeRequest($"http://127.0.0.1:{port}/a"));
 
         Assert.Null(result.Error);
         Assert.Equal([302, 200], result.Hops.Select(h => h.StatusCode));
+        Assert.All(result.Hops, hop => Assert.Equal(HttpVersion.Version11, hop.ProtocolVersion));
         Assert.Equal("done", result.Body);
     }
 
     [Fact]
     public async Task Http_ReportsInvalidUrl()
     {
-        var result = await HttpProbe.SendAsync(new HttpProbeRequest("nope"));
+        var result = await HttpProbeService.SendAsync(new HttpProbeRequest("nope"));
         Assert.NotNull(result.Error);
+    }
+
+    [Theory]
+    [InlineData(HttpProtocols.Http1, 1, 1)]
+    [InlineData(HttpProtocols.Http2, 2, 0)]
+    public async Task Http_ReportsNegotiatedHttpsVersion(HttpProtocols protocols, int major, int minor)
+    {
+        using var key = RSA.Create(2048);
+        var certificateRequest = new CertificateRequest("CN=localhost", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        var names = new SubjectAlternativeNameBuilder();
+        names.AddIpAddress(IPAddress.Loopback);
+        certificateRequest.CertificateExtensions.Add(names.Build());
+        using var created = certificateRequest.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
+        using var certificate = X509CertificateLoader.LoadPkcs12(created.Export(X509ContentType.Pkcs12), null);
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0, listen =>
+        {
+            listen.Protocols = protocols;
+            listen.UseHttps(certificate);
+        }));
+        await using var app = builder.Build();
+        app.MapGet("/", () => "ok");
+        await app.StartAsync();
+
+        var result = await HttpProbeService.SendAsync(new HttpProbeRequest(Assert.Single(app.Urls), IgnoreCertificateErrors: true));
+
+        Assert.Null(result.Error);
+        Assert.Equal(new Version(major, minor), Assert.Single(result.Hops).ProtocolVersion);
+        Assert.Equal("ok", result.Body);
+    }
+
+    [Fact]
+    public async Task Http_PreservesSemicolonsInCustomHeaders()
+    {
+        using var server = new HttpListener();
+        var port = FreePort();
+        server.Prefixes.Add($"http://127.0.0.1:{port}/");
+        server.Start();
+        var received = Task.Run(async () =>
+        {
+            var context = await server.GetContextAsync();
+            var userAgent = context.Request.Headers["User-Agent"];
+            var cookie = context.Request.Headers["Cookie"];
+            context.Response.Close();
+            return (userAgent, cookie);
+        });
+
+        var headers = HttpProbeService.ParseHeaders("User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:162.0); Cookie: a=1; b=2; Accept: */*");
+        var result = await HttpProbeService.SendAsync(new HttpProbeRequest($"http://127.0.0.1:{port}/", Headers: headers));
+
+        Assert.Null(result.Error);
+        var (userAgent, cookie) = await received;
+        Assert.Equal("Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:162.0)", userAgent);
+        Assert.Equal("a=1; b=2", cookie);
+    }
+
+    [Theory]
+    [InlineData("User-Agent: Mozilla/5.0 (Windows NT 10.0; rv:162.0) Firefox/162.0; Accept: */*", "Mozilla/5.0 (Windows NT 10.0; rv:162.0) Firefox/162.0")]
+    [InlineData("User-Agent: agent (outer (inner; rv:162) end); Accept: */*", "agent (outer (inner; rv:162) end)")]
+    [InlineData("User-Agent: agent (escaped \\); rv:162); Accept: */*", "agent (escaped \\); rv:162)")]
+    [InlineData("User-Agent: \"quoted; rv:162\"; Accept: */*", "\"quoted; rv:162\"")]
+    [InlineData("User-Agent: \"quoted \\\"; rv:162\"; Accept: */*", "\"quoted \\\"; rv:162\"")]
+    public void Http_ParsesHeaderSeparatorsOutsideQuotesAndComments(string input, string expected)
+    {
+        var headers = HttpProbeService.ParseHeaders(input);
+
+        Assert.Equal(2, headers.Count);
+        Assert.Equal(expected, headers["User-Agent"]);
+        Assert.Equal("*/*", headers["Accept"]);
+        Assert.False(headers.ContainsKey("rv"));
+    }
+
+    [Fact]
+    public void Http_ParsesNewlinesAndCookies()
+    {
+        var headers = HttpProbeService.ParseHeaders("Cookie: a=1; b=2\r\nAccept: */*; X-Test: value");
+
+        Assert.Equal(3, headers.Count);
+        Assert.Equal("a=1; b=2", headers["Cookie"]);
+        Assert.Equal("*/*", headers["Accept"]);
+        Assert.Equal("value", headers["X-Test"]);
     }
 
     [Fact]

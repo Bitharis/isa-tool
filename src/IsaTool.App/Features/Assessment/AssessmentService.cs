@@ -243,7 +243,7 @@ public static class AssessmentService
 
     private static async Task CheckWebAsync(AssessmentTarget target, AssessmentRun run, CancellationToken ct)
     {
-        var result = await HttpProbe.SendAsync(new HttpProbeRequest(target.WebUri!.ToString(), Timeout: TimeSpan.FromSeconds(10)), ct)
+        var result = await HttpProbeService.SendAsync(new HttpProbeRequest(target.WebUri!.ToString(), Timeout: TimeSpan.FromSeconds(10)), ct)
             .ConfigureAwait(false);
         if (result.Error is not null)
         {
