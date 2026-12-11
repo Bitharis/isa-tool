@@ -607,15 +607,15 @@ public static class ServiceDiscovery
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
         limit.CancelAfter(timeout);
         using var client = new UdpClient(address.AddressFamily);
-        client.Connect(address, port);
         try
         {
+            client.Connect(address, port);
             await client.SendAsync(request, limit.Token).ConfigureAwait(false);
             var result = await client.ReceiveAsync(limit.Token).ConfigureAwait(false);
             return result.Buffer;
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return null; }
-        catch (SocketException ex) when (ex.SocketErrorCode is SocketError.ConnectionRefused or SocketError.TimedOut)
+        catch (SocketException)
         {
             return null;
         }
