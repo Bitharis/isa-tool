@@ -12,6 +12,40 @@ namespace IsaTool.Tests;
 
 public class ServiceDiscoveryTests
 {
+    [Fact]
+    public void ScanOutput_QueuesResultsBeforeCompletion()
+    {
+        var queued = new Queue<Action>();
+        var output = new List<string>();
+        var progress = new ServiceDiscoveryView.ScanOutput(queued.Enqueue, output.Add, CancellationToken.None);
+
+        progress.Report(new ServiceResult(80, "tcp", "open - HTTP"));
+        progress.Report(new ServiceResult(443, "tcp", "open - HTTPS", ["TLS protocol: Tls13"]));
+        progress.Enqueue("Done.\n");
+
+        Assert.Empty(output);
+        Assert.Single(queued)();
+        Assert.Equal(["   80/tcp open - HTTP\n", "  443/tcp open - HTTPS\n          TLS protocol: Tls13\n", "Done.\n"], output);
+    }
+
+    [Fact]
+    public void ScanOutput_DiscardsQueuedAndFutureUpdatesAfterCancellation()
+    {
+        var queued = new Queue<Action>();
+        var output = new List<string>();
+        using var stop = new CancellationTokenSource();
+        var oldScan = new ServiceDiscoveryView.ScanOutput(queued.Enqueue, output.Add, stop.Token);
+        var newScan = new ServiceDiscoveryView.ScanOutput(queued.Enqueue, output.Add, CancellationToken.None);
+
+        oldScan.Report(new ServiceResult(80, "tcp", "old"));
+        stop.Cancel();
+        oldScan.Enqueue("Done.\n");
+        newScan.Report(new ServiceResult(443, "tcp", "new"));
+        while (queued.TryDequeue(out var action)) action();
+
+        Assert.Equal(["  443/tcp new\n"], output);
+    }
+
     [Theory]
     [InlineData("SSH-2.0-OpenSSH_9.0\r\n", "SSH")]
     [InlineData("INFO {\"server_id\":\"test\"}\r\n", "NATS")]

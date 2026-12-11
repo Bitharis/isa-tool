@@ -60,19 +60,13 @@ public sealed class ServiceDiscoveryView : FeatureView
             }
 
             SetOutput($"Discovering {portList.Count} port(s) on {address} ({selectedTransport}, {selectedMode}).\n");
-            var progress = new Progress<ServiceResult>(result =>
-            {
-                var details = result.Details is { Count: > 0 }
-                    ? string.Concat(result.Details.Select(detail => $"          {detail}\n"))
-                    : string.Empty;
-                AppendOutput($"{result.Port,5}/{result.Transport} {result.Description}\n{details}");
-            });
+            var progress = new ScanOutput(Invoke, AppendOutput, ct);
             var summary = await ServiceDiscovery.ScanAsync(address, portList, selectedTransport,
                 selectedMode == "active", TimeSpan.FromMilliseconds(milliseconds), progress, ct);
-            AppendOutput($"Done. {summary.TcpOpen} TCP port(s) open; {summary.UdpIdentified} UDP service(s) identified.\n");
+            progress.Enqueue($"Done. {summary.TcpOpen} TCP port(s) open; {summary.UdpIdentified} UDP service(s) identified.\n");
             if (selectedTransport != "tcp")
             {
-                AppendOutput("UDP ports without a recognized response are inconclusive, not necessarily closed.\n");
+                progress.Enqueue("UDP ports without a recognized response are inconclusive, not necessarily closed.\n");
             }
         });
         AddStopButton();
@@ -81,4 +75,51 @@ public sealed class ServiceDiscoveryView : FeatureView
 
     /// <inheritdoc />
     public override string FeatureName => "Service discovery";
+
+    internal sealed class ScanOutput(Action<Action> invoke, Action<string> append, CancellationToken ct) : IProgress<ServiceResult>
+    {
+        private readonly Queue<string> _pending = new();
+        private bool _scheduled;
+
+        public void Report(ServiceResult result)
+        {
+            var details = result.Details is { Count: > 0 }
+                ? string.Concat(result.Details.Select(detail => $"          {detail}\n"))
+                : string.Empty;
+            Enqueue($"{result.Port,5}/{result.Transport} {result.Description}\n{details}");
+        }
+
+        public void Enqueue(string text)
+        {
+            lock (_pending)
+            {
+                if (ct.IsCancellationRequested) return;
+                _pending.Enqueue(text);
+                if (_scheduled) return;
+                _scheduled = true;
+            }
+
+            invoke(Drain);
+        }
+
+        private void Drain()
+        {
+            while (true)
+            {
+                string text;
+                lock (_pending)
+                {
+                    if (_pending.Count == 0)
+                    {
+                        _scheduled = false;
+                        return;
+                    }
+
+                    text = _pending.Dequeue();
+                }
+
+                if (!ct.IsCancellationRequested) append(text);
+            }
+        }
+    }
 }

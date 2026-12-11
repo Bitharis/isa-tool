@@ -148,18 +148,24 @@ public abstract class FeatureView : View
     {
         _cts?.Cancel();
         _cts = new CancellationTokenSource();
+        var current = _cts;
         try
         {
-            await action(_cts.Token).ConfigureAwait(false);
+            await action(current.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
-            AppendOutput("\n[stopped]\n");
+            AppendRunOutput("\n[stopped]\n");
         }
         catch (Exception ex)
         {
-            AppendOutput($"\n[error] {ex.Message}\n");
+            AppendRunOutput($"\n[error] {ex.Message}\n");
         }
+
+        void AppendRunOutput(string text) => Invoke(() =>
+        {
+            if (ReferenceEquals(_cts, current)) _output.Text = _output.Text + text;
+        });
     }
 
     protected override void Dispose(bool disposing)
