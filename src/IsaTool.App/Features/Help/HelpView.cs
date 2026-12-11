@@ -30,6 +30,7 @@ public sealed class HelpView : FeatureView
           Service discovery TCP banners or active TCP/UDP protocol probes. Active mode
                             can identify HTTP(S), NATS, SMTP, FTP, IMAP, POP3, SSH,
                             Redis, UDP DNS and NTP, and attempts TLS upgrades.
+                            Shows available banners, HTTP/SMTP, TLS and NTP details.
                             Passive mode is TCP only; unknown UDP is inconclusive.
                             Scan only systems you are authorized to test.
           Ping / traceroute ICMP ping (4 probes) and TTL-based traceroute.

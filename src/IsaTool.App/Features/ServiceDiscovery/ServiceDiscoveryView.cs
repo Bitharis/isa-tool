@@ -61,7 +61,12 @@ public sealed class ServiceDiscoveryView : FeatureView
 
             SetOutput($"Discovering {portList.Count} port(s) on {address} ({selectedTransport}, {selectedMode}).\n");
             var progress = new Progress<ServiceResult>(result =>
-                AppendOutput($"{result.Port,5}/{result.Transport} {result.Description}\n"));
+            {
+                var details = result.Details is { Count: > 0 }
+                    ? string.Concat(result.Details.Select(detail => $"          {detail}\n"))
+                    : string.Empty;
+                AppendOutput($"{result.Port,5}/{result.Transport} {result.Description}\n{details}");
+            });
             var summary = await ServiceDiscovery.ScanAsync(address, portList, selectedTransport,
                 selectedMode == "active", TimeSpan.FromMilliseconds(milliseconds), progress, ct);
             AppendOutput($"Done. {summary.TcpOpen} TCP port(s) open; {summary.UdpIdentified} UDP service(s) identified.\n");

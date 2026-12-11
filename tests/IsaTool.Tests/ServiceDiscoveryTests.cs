@@ -34,19 +34,72 @@ public class ServiceDiscoveryTests
     }
 
     [Fact]
+    public async Task PassiveTcp_ReportsSanitizedBannerWithoutSendingData()
+    {
+        var received = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var server = new TcpTestServer(async (stream, ct) =>
+        {
+            await stream.WriteAsync("SSH-2.0-OpenSSH_9.0\u001b[31m\r\n"u8.ToArray(), ct);
+            received.TrySetResult(await stream.ReadAsync(new byte[1], ct));
+        });
+
+        var result = Assert.Single(await ScanAsync(server.Port, "tcp", false));
+
+        Assert.Contains("Banner: SSH-2.0-OpenSSH_9.0[31m", result.Details!);
+        Assert.DoesNotContain(result.Details!, detail => detail.Contains('\u001b'));
+        Assert.Equal(0, await received.Task.WaitAsync(TimeSpan.FromSeconds(2)));
+    }
+
+    [Fact]
+    public async Task PassiveTcp_ReportsNatsNameAndVersion()
+    {
+        await using var server = new TcpTestServer(async (stream, ct) =>
+            await stream.WriteAsync("INFO {\"server_id\":\"id\",\"server_name\":\"node-a\",\"version\":\"2.10.0\"}\r\n"u8.ToArray(), ct));
+
+        var result = Assert.Single(await ScanAsync(server.Port, "tcp", false));
+
+        Assert.Contains("NATS server: node-a", result.Details!);
+        Assert.Contains("NATS version: 2.10.0", result.Details!);
+    }
+
+    [Fact]
     public async Task ActiveTcp_IdentifiesHttpOnANonstandardPort()
     {
         await using var server = new TcpTestServer(async (stream, ct) =>
         {
             if ((await ReadLineAsync(stream, ct)).StartsWith("HEAD ", StringComparison.Ordinal))
             {
-                await stream.WriteAsync("HTTP/1.1 200 OK\r\n\r\n"u8.ToArray(), ct);
+                await stream.WriteAsync("HTTP/1.1 200 OK\r\nServer: example/1.2\r\nContent-Type: text/plain\r\nSet-Cookie: secret=value\r\n\r\n"u8.ToArray(), ct);
             }
         });
 
         var result = await ScanAsync(server.Port, "tcp", true);
 
-        Assert.Equal("open - HTTP", Assert.Single(result).Description);
+        var found = Assert.Single(result);
+        Assert.Equal("open - HTTP", found.Description);
+        Assert.Contains("HTTP status: HTTP/1.1 200 OK", found.Details!);
+        Assert.Contains("HTTP Server: example/1.2", found.Details!);
+        Assert.Contains("HTTP Content-Type: text/plain", found.Details!);
+        Assert.DoesNotContain(found.Details!, detail => detail.Contains("secret", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ActiveTcp_PreservesHttpStatusWhenHeadersTimeOut()
+    {
+        await using var server = new TcpTestServer(async (stream, ct) =>
+        {
+            if ((await ReadLineAsync(stream, ct)).StartsWith("HEAD ", StringComparison.Ordinal))
+            {
+                await stream.WriteAsync("HTTP/1.1 200 OK\r\nServer: example\r\n"u8.ToArray(), ct);
+                await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+            }
+        });
+
+        var result = Assert.Single(await ScanAsync(server.Port, "tcp", true));
+
+        Assert.Equal("open - HTTP", result.Description);
+        Assert.Contains("HTTP Server: example", result.Details!);
+        Assert.Contains("HTTP headers: incomplete (timeout)", result.Details!);
     }
 
     [Fact]
@@ -119,7 +172,9 @@ public class ServiceDiscoveryTests
 
         var result = await ScanAsync(server.Port, "tcp", true);
 
-        Assert.Equal($"open - {protocol}", Assert.Single(result).Description);
+        var found = Assert.Single(result);
+        Assert.Equal($"open - {protocol}", found.Description);
+        if (protocol == "SMTP") Assert.Contains("SMTP EHLO: 250 server", found.Details!);
     }
 
     [Fact]
@@ -141,7 +196,13 @@ public class ServiceDiscoveryTests
 
         var result = await ScanAsync(server.Port, "tcp", true);
 
-        Assert.Contains("HTTPS (implicit TLS, certificate untrusted:", Assert.Single(result).Description);
+        var found = Assert.Single(result);
+        Assert.Contains("HTTPS (implicit TLS, certificate untrusted:", found.Description);
+        Assert.Contains(found.Details!, detail => detail.StartsWith("TLS protocol: Tls", StringComparison.Ordinal));
+        Assert.Contains("Certificate subject: CN=localhost", found.Details!);
+        Assert.Contains("Certificate issuer: CN=localhost", found.Details!);
+        Assert.Contains(found.Details!, detail => detail.StartsWith("Certificate expires (UTC): ", StringComparison.Ordinal));
+        Assert.Contains("HTTP status: HTTP/1.1 200 OK", found.Details!);
     }
 
     [Fact]
@@ -163,7 +224,34 @@ public class ServiceDiscoveryTests
 
         var result = await ScanAsync(server.Port, "tcp", true);
 
-        Assert.Contains("Redis (implicit TLS, certificate untrusted:", Assert.Single(result).Description);
+        var found = Assert.Single(result);
+        Assert.Contains("Redis (implicit TLS, certificate untrusted:", found.Description);
+        Assert.Contains("Certificate subject: CN=localhost", found.Details!);
+    }
+
+    [Fact]
+    public async Task ActiveTcp_ReportsSmtpCapabilitiesOverImplicitTls()
+    {
+        using var certificate = CreateCertificate();
+        await using var server = new TcpTestServer(async (stream, ct) =>
+        {
+            using var ssl = new SslStream(stream, true);
+            await ssl.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
+            {
+                ServerCertificate = certificate,
+            }, ct);
+            await ssl.WriteAsync("220 example ESMTP ready\r\n"u8.ToArray(), ct);
+            if ((await ReadLineAsync(ssl, ct)).StartsWith("EHLO", StringComparison.Ordinal))
+            {
+                await ssl.WriteAsync("250-example\r\n250 SIZE 1024\r\n"u8.ToArray(), ct);
+            }
+        });
+
+        var result = Assert.Single(await ScanAsync(server.Port, "tcp", true));
+
+        Assert.Contains("SMTP (implicit TLS", result.Description);
+        Assert.Contains("SMTP EHLO: 250 SIZE 1024", result.Details!);
+        Assert.Contains("Certificate subject: CN=localhost", result.Details!);
     }
 
     [Fact]
@@ -182,7 +270,9 @@ public class ServiceDiscoveryTests
 
         var result = await ScanAsync(server.Port, "tcp", true);
 
-        Assert.Contains("NATS (TLS after INFO, certificate untrusted:", Assert.Single(result).Description);
+        var found = Assert.Single(result);
+        Assert.Contains("NATS (TLS after INFO, certificate untrusted:", found.Description);
+        Assert.Contains("Certificate subject: CN=localhost", found.Details!);
     }
 
     [Fact]
@@ -233,7 +323,10 @@ public class ServiceDiscoveryTests
 
         var result = await ScanAsync(server.Port, "tcp", true);
 
-        Assert.Contains($"{service} (STARTTLS, certificate untrusted:", Assert.Single(result).Description);
+        var found = Assert.Single(result);
+        Assert.Contains($"{service} (STARTTLS, certificate untrusted:", found.Description);
+        Assert.Contains("Certificate subject: CN=localhost", found.Details!);
+        if (service == "SMTP") Assert.Contains("SMTP EHLO: 250 STARTTLS", found.Details!);
     }
 
     [Theory]
@@ -259,6 +352,7 @@ public class ServiceDiscoveryTests
                 {
                     response = new byte[48];
                     response[0] = 0x24;
+                    response[1] = 2;
                     request.Buffer.AsSpan(40, 8).CopyTo(response.AsSpan(24, 8));
                 }
 
@@ -269,7 +363,13 @@ public class ServiceDiscoveryTests
         try
         {
             var result = await ScanAsync(port, "udp", true);
-            Assert.Equal(protocol, Assert.Single(result).Description);
+            var found = Assert.Single(result);
+            Assert.Equal(protocol, found.Description);
+            if (protocol == "NTP")
+            {
+                Assert.Contains("NTP version: 4", found.Details!);
+                Assert.Contains("NTP stratum: 2", found.Details!);
+            }
         }
         finally
         {

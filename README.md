@@ -70,6 +70,13 @@ port is reported as unknown; a UDP port without a recognized response is inconcl
 In active mode, the initial unsolicited TCP greeting is given up to 300 ms; slower
 greetings may not be identified.
 
+When available, discovery displays service greetings, NATS server names and versions,
+SMTP EHLO capabilities, HTTP status and selected headers (`Server`, `Content-Type`,
+`Date`, `X-Powered-By`, and `Via`), TLS protocol and certificate subject, issuer and
+expiry, and NTP version and stratum. Sensitive headers such as `Set-Cookie` are not
+displayed. Passive mode only reports information in unsolicited TCP greetings; the
+other details require active probing and may be absent when a service does not provide them.
+
 ### Assessments
 
 Enter an assessment name and exact hosts or full `http://` / `https://` URLs, separated by semicolons. Wildcards and network ranges are rejected. You can optionally list specific TCP ports to check; no ports are scanned unless you enter them. Type exactly `I AM AUTHORIZED` before running.
