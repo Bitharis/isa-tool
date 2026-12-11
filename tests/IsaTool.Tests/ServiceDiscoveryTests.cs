@@ -436,7 +436,8 @@ public class ServiceDiscoveryTests
     {
         using var key = RSA.Create(2048);
         var request = new CertificateRequest("CN=localhost", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-        return request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddHours(1));
+        using var created = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddHours(1));
+        return X509CertificateLoader.LoadPkcs12(created.Export(X509ContentType.Pkcs12), null);
     }
 
     private static async Task<string> ReadLineAsync(Stream stream, CancellationToken ct)
@@ -491,8 +492,18 @@ public class ServiceDiscoveryTests
         {
             using (client)
             {
-                try { await handle(client.GetStream(), _stop.Token); }
+                var stream = client.GetStream();
+                try { await handle(stream, _stop.Token); }
                 catch (Exception ex) when (ex is IOException or AuthenticationException or OperationCanceledException) { }
+                try
+                {
+                    client.Client.Shutdown(SocketShutdown.Send);
+                    using var drain = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
+                    drain.CancelAfter(TimeSpan.FromSeconds(2));
+                    var buffer = new byte[256];
+                    while (await stream.ReadAsync(buffer.AsMemory(), drain.Token) > 0) { }
+                }
+                catch (Exception ex) when (ex is IOException or SocketException or OperationCanceledException) { }
             }
         }
 
