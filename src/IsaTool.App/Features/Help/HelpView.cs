@@ -27,6 +27,11 @@ public sealed class HelpView : FeatureView
           TLS certificate   Host[:port] or URL. Shows protocol, cipher, chain,
                             expiry and SANs; chain problems are reported, not fatal.
           Port scan         Ports like "22,80,443,8000-8100". TCP connect scan.
+          Service discovery TCP banners or active TCP/UDP protocol probes. Active mode
+                            can identify HTTP(S), NATS, SMTP, FTP, IMAP, POP3, SSH,
+                            Redis, UDP DNS and NTP, and attempts TLS upgrades.
+                            Passive mode is TCP only; unknown UDP is inconclusive.
+                            Scan only systems you are authorized to test.
           Ping / traceroute ICMP ping (4 probes) and TTL-based traceroute.
           Log viewer        Show tail of a file; Follow keeps reading new lines.
                             Filter is text, or regex when Regex is "y".

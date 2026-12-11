@@ -10,6 +10,7 @@ using IsaTool.App.Features.Plugins;
 using IsaTool.App.Features.PortScan;
 using IsaTool.App.Features.Proxy;
 using IsaTool.App.Features.Ping;
+using IsaTool.App.Features.ServiceDiscovery;
 using IsaTool.App.Features.SystemMonitor;
 using IsaTool.App.Features.Tls;
 using IsaTool.App.Shell;
@@ -24,6 +25,7 @@ Func<FeatureView>[] features =
     () => new DnsView(),
     () => new TlsView(),
     () => new PortScanView(),
+    () => new ServiceDiscoveryView(),
     () => new PingView(),
     () => new LogViewerView(),
     () => new SystemMonitorView(),

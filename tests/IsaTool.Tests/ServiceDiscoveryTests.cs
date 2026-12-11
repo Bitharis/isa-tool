@@ -1,0 +1,408 @@
+using System.Collections.Concurrent;
+using System.Net;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Security.Authentication;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using IsaTool.App.Features.ServiceDiscovery;
+
+namespace IsaTool.Tests;
+
+public class ServiceDiscoveryTests
+{
+    [Theory]
+    [InlineData("SSH-2.0-OpenSSH_9.0\r\n", "SSH")]
+    [InlineData("INFO {\"server_id\":\"test\"}\r\n", "NATS")]
+    [InlineData("* OK IMAP ready\r\n", "IMAP")]
+    [InlineData("+OK POP3 ready\r\n", "POP3")]
+    [InlineData("220 example ESMTP ready\r\n", "SMTP")]
+    [InlineData("220-example ready\r\n220 ESMTP ready\r\n", "SMTP")]
+    [InlineData("220 example FTP ready\r\n", "FTP")]
+    [InlineData("220 example ready\r\n", "unknown")]
+    public async Task PassiveTcp_IdentifiesOnlyRecognizableBanners(string banner, string expected)
+    {
+        await using var server = new TcpTestServer(async (stream, ct) =>
+        {
+            await stream.WriteAsync(Encoding.ASCII.GetBytes(banner), ct);
+        });
+
+        var result = await ScanAsync(server.Port, "tcp", false);
+
+        Assert.Contains(expected, Assert.Single(result).Description);
+    }
+
+    [Fact]
+    public async Task ActiveTcp_IdentifiesHttpOnANonstandardPort()
+    {
+        await using var server = new TcpTestServer(async (stream, ct) =>
+        {
+            if ((await ReadLineAsync(stream, ct)).StartsWith("HEAD ", StringComparison.Ordinal))
+            {
+                await stream.WriteAsync("HTTP/1.1 200 OK\r\n\r\n"u8.ToArray(), ct);
+            }
+        });
+
+        var result = await ScanAsync(server.Port, "tcp", true);
+
+        Assert.Equal("open - HTTP", Assert.Single(result).Description);
+    }
+
+    [Fact]
+    public async Task ActiveTcp_FormatsIpv6HttpHost()
+    {
+        if (!Socket.OSSupportsIPv6) return;
+        var hostHeader = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var server = new TcpTestServer(async (stream, ct) =>
+        {
+            if ((await ReadLineAsync(stream, ct)).StartsWith("HEAD ", StringComparison.Ordinal))
+            {
+                hostHeader.TrySetResult(await ReadLineAsync(stream, ct));
+                await stream.WriteAsync("HTTP/1.1 200 OK\r\n\r\n"u8.ToArray(), ct);
+            }
+        }, IPAddress.IPv6Loopback);
+        var results = new List<ServiceResult>();
+
+        await ServiceDiscovery.ScanAsync(IPAddress.IPv6Loopback, [server.Port], "tcp", true, TimeSpan.FromSeconds(1),
+            new InlineProgress<ServiceResult>(results.Add));
+
+        Assert.Equal("open - HTTP", Assert.Single(results).Description);
+        Assert.Equal("Host: [::1]", await hostHeader.Task.WaitAsync(TimeSpan.FromSeconds(2)));
+    }
+
+    [Fact]
+    public async Task ActiveTcp_IdentifiesRedis()
+    {
+        await using var server = new TcpTestServer(async (stream, ct) =>
+        {
+            if (await ReadLineAsync(stream, ct) == "*1")
+            {
+                await stream.WriteAsync("+PONG\r\n"u8.ToArray(), ct);
+            }
+        });
+
+        var result = await ScanAsync(server.Port, "tcp", true);
+
+        Assert.Equal("open - Redis", Assert.Single(result).Description);
+    }
+
+    [Theory]
+    [InlineData("SMTP")]
+    [InlineData("FTP")]
+    public async Task ActiveTcp_IdentifiesGeneric220Greetings(string protocol)
+    {
+        await using var server = new TcpTestServer(async (stream, ct) =>
+        {
+            await stream.WriteAsync("220 server ready\r\n"u8.ToArray(), ct);
+            var command = await ReadLineAsync(stream, ct);
+            if (protocol == "SMTP" && command.StartsWith("EHLO", StringComparison.Ordinal))
+            {
+                await stream.WriteAsync("250 server\r\n"u8.ToArray(), ct);
+                command = await ReadLineAsync(stream, ct);
+                if (command.StartsWith("EHLO", StringComparison.Ordinal))
+                {
+                    await stream.WriteAsync("250 server\r\n"u8.ToArray(), ct);
+                }
+            }
+            else if (protocol == "FTP" && command == "SYST")
+            {
+                await stream.WriteAsync("215 UNIX Type: L8\r\n"u8.ToArray(), ct);
+                await ReadLineAsync(stream, ct);
+                await stream.WriteAsync("500 unsupported\r\n"u8.ToArray(), ct);
+            }
+            else
+            {
+                await stream.WriteAsync("500 unknown command\r\n"u8.ToArray(), ct);
+            }
+        });
+
+        var result = await ScanAsync(server.Port, "tcp", true);
+
+        Assert.Equal($"open - {protocol}", Assert.Single(result).Description);
+    }
+
+    [Fact]
+    public async Task ActiveTcp_IdentifiesHttpsWithAnUntrustedCertificate()
+    {
+        using var certificate = CreateCertificate();
+        await using var server = new TcpTestServer(async (stream, ct) =>
+        {
+            using var ssl = new SslStream(stream, true);
+            await ssl.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
+            {
+                ServerCertificate = certificate,
+            }, ct);
+            if ((await ReadLineAsync(ssl, ct)).StartsWith("HEAD ", StringComparison.Ordinal))
+            {
+                await ssl.WriteAsync("HTTP/1.1 200 OK\r\n\r\n"u8.ToArray(), ct);
+            }
+        });
+
+        var result = await ScanAsync(server.Port, "tcp", true);
+
+        Assert.Contains("HTTPS (implicit TLS, certificate untrusted:", Assert.Single(result).Description);
+    }
+
+    [Fact]
+    public async Task ActiveTcp_IdentifiesRedisOverTls()
+    {
+        using var certificate = CreateCertificate();
+        await using var server = new TcpTestServer(async (stream, ct) =>
+        {
+            using var ssl = new SslStream(stream, true);
+            await ssl.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
+            {
+                ServerCertificate = certificate,
+            }, ct);
+            if (await ReadLineAsync(ssl, ct) == "*1")
+            {
+                await ssl.WriteAsync("+PONG\r\n"u8.ToArray(), ct);
+            }
+        });
+
+        var result = await ScanAsync(server.Port, "tcp", true);
+
+        Assert.Contains("Redis (implicit TLS, certificate untrusted:", Assert.Single(result).Description);
+    }
+
+    [Fact]
+    public async Task ActiveTcp_IdentifiesNatsTlsAfterInfo()
+    {
+        using var certificate = CreateCertificate();
+        await using var server = new TcpTestServer(async (stream, ct) =>
+        {
+            await stream.WriteAsync("INFO {\"server_id\":\"test\",\"tls_required\":true}\r\n"u8.ToArray(), ct);
+            using var ssl = new SslStream(stream, true);
+            await ssl.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
+            {
+                ServerCertificate = certificate,
+            }, ct);
+        });
+
+        var result = await ScanAsync(server.Port, "tcp", true);
+
+        Assert.Contains("NATS (TLS after INFO, certificate untrusted:", Assert.Single(result).Description);
+    }
+
+    [Fact]
+    public async Task ActiveTcp_ReportsTlsEvenWhenApplicationProtocolIsUnknown()
+    {
+        using var certificate = CreateCertificate();
+        await using var server = new TcpTestServer(async (stream, ct) =>
+        {
+            using var ssl = new SslStream(stream, true);
+            await ssl.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
+            {
+                ServerCertificate = certificate,
+            }, ct);
+            await ReadLineAsync(ssl, ct);
+        });
+
+        var result = await ScanAsync(server.Port, "tcp", true);
+
+        Assert.Contains("unknown service (implicit TLS, certificate untrusted:", Assert.Single(result).Description);
+    }
+
+    [Theory]
+    [InlineData("SMTP", "220 example ESMTP ready\r\n", "EHLO", "250-example\r\n250 STARTTLS\r\n", "STARTTLS", "220 Ready\r\n")]
+    [InlineData("FTP", "220 example FTP ready\r\n", "AUTH TLS", "234 Ready\r\n", null, null)]
+    [InlineData("IMAP", "* OK IMAP ready\r\n", "a001 STARTTLS", "* OK notice\r\na001 OK Ready\r\n", null, null)]
+    [InlineData("POP3", "+OK POP3 ready\r\n", "STLS", "+OK Ready\r\n", null, null)]
+    public async Task ActiveTcp_IdentifiesStartTls(
+        string service, string greeting, string firstCommand, string firstReply, string? secondCommand, string? secondReply)
+    {
+        using var certificate = CreateCertificate();
+        await using var server = new TcpTestServer(async (stream, ct) =>
+        {
+            await stream.WriteAsync(Encoding.ASCII.GetBytes(greeting), ct);
+            if (!(await ReadLineAsync(stream, ct)).StartsWith(firstCommand, StringComparison.OrdinalIgnoreCase)) return;
+            await stream.WriteAsync(Encoding.ASCII.GetBytes(firstReply), ct);
+            if (secondCommand is not null)
+            {
+                if (!(await ReadLineAsync(stream, ct)).StartsWith(secondCommand, StringComparison.OrdinalIgnoreCase)) return;
+                await stream.WriteAsync(Encoding.ASCII.GetBytes(secondReply!), ct);
+            }
+
+            using var ssl = new SslStream(stream, true);
+            await ssl.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
+            {
+                ServerCertificate = certificate,
+            }, ct);
+        });
+
+        var result = await ScanAsync(server.Port, "tcp", true);
+
+        Assert.Contains($"{service} (STARTTLS, certificate untrusted:", Assert.Single(result).Description);
+    }
+
+    [Theory]
+    [InlineData("DNS")]
+    [InlineData("NTP")]
+    public async Task ActiveUdp_IdentifiesMatchingResponses(string protocol)
+    {
+        using var udp = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var port = ((IPEndPoint)udp.Client.LocalEndPoint!).Port;
+        var server = Task.Run(async () =>
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                var request = await udp.ReceiveAsync(stop.Token);
+                byte[]? response = null;
+                if (protocol == "DNS" && request.Buffer.Length == 17)
+                {
+                    response = (byte[])request.Buffer.Clone();
+                    response[2] |= 0x80;
+                }
+                else if (protocol == "NTP" && request.Buffer.Length == 48)
+                {
+                    response = new byte[48];
+                    response[0] = 0x24;
+                    request.Buffer.AsSpan(40, 8).CopyTo(response.AsSpan(24, 8));
+                }
+
+                if (response is not null) await udp.SendAsync(response, request.RemoteEndPoint, stop.Token);
+            }
+        });
+
+        try
+        {
+            var result = await ScanAsync(port, "udp", true);
+            Assert.Equal(protocol, Assert.Single(result).Description);
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => server);
+        }
+    }
+
+    [Fact]
+    public async Task PassiveUdp_IsRejected()
+    {
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            ServiceDiscovery.ScanAsync(IPAddress.Loopback, [53], "udp", false, TimeSpan.FromSeconds(1)));
+    }
+
+    [Fact]
+    public async Task ActiveUdp_IgnoresUnmatchedResponses()
+    {
+        using var udp = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var port = ((IPEndPoint)udp.Client.LocalEndPoint!).Port;
+        var server = Task.Run(async () =>
+        {
+            while (true)
+            {
+                var request = await udp.ReceiveAsync(stop.Token);
+                var response = new byte[48];
+                response[0] = 0x24;
+                await udp.SendAsync(response, request.RemoteEndPoint, stop.Token);
+            }
+        });
+
+        try
+        {
+            var result = await ScanAsync(port, "udp", true);
+            Assert.Empty(result);
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => server);
+        }
+    }
+
+    [Fact]
+    public async Task Discovery_PropagatesCancellation()
+    {
+        using var stop = new CancellationTokenSource();
+        await stop.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            ServiceDiscovery.ScanAsync(IPAddress.Loopback, [12345], "both", true, TimeSpan.FromSeconds(1), ct: stop.Token));
+    }
+
+    private static async Task<List<ServiceResult>> ScanAsync(int port, string transport, bool active)
+    {
+        var results = new List<ServiceResult>();
+        await ServiceDiscovery.ScanAsync(IPAddress.Loopback, [port], transport, active, TimeSpan.FromSeconds(1),
+            new InlineProgress<ServiceResult>(results.Add));
+        return results;
+    }
+
+    private static X509Certificate2 CreateCertificate()
+    {
+        using var key = RSA.Create(2048);
+        var request = new CertificateRequest("CN=localhost", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        return request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddHours(1));
+    }
+
+    private static async Task<string> ReadLineAsync(Stream stream, CancellationToken ct)
+    {
+        var buffer = new byte[1];
+        var text = new StringBuilder();
+        while (await stream.ReadAsync(buffer, ct) > 0)
+        {
+            if (buffer[0] == '\n') break;
+            text.Append((char)buffer[0]);
+        }
+
+        return text.ToString().TrimEnd('\r');
+    }
+
+    private sealed class InlineProgress<T>(Action<T> report) : IProgress<T>
+    {
+        public void Report(T value) => report(value);
+    }
+
+    private sealed class TcpTestServer : IAsyncDisposable
+    {
+        private readonly TcpListener _listener;
+        private readonly CancellationTokenSource _stop = new();
+        private readonly ConcurrentBag<Task> _connections = [];
+        private readonly Task _accept;
+
+        public TcpTestServer(Func<Stream, CancellationToken, Task> handle, IPAddress? address = null)
+        {
+            _listener = new TcpListener(address ?? IPAddress.Loopback, 0);
+            _listener.Start();
+            Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
+            _accept = AcceptAsync(handle);
+        }
+
+        public int Port { get; }
+
+        private async Task AcceptAsync(Func<Stream, CancellationToken, Task> handle)
+        {
+            try
+            {
+                while (true)
+                {
+                    var client = await _listener.AcceptTcpClientAsync(_stop.Token);
+                    _connections.Add(HandleAsync(client, handle));
+                }
+            }
+            catch (OperationCanceledException) when (_stop.IsCancellationRequested) { }
+        }
+
+        private async Task HandleAsync(TcpClient client, Func<Stream, CancellationToken, Task> handle)
+        {
+            using (client)
+            {
+                try { await handle(client.GetStream(), _stop.Token); }
+                catch (Exception ex) when (ex is IOException or AuthenticationException or OperationCanceledException) { }
+            }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await _stop.CancelAsync();
+            await _accept;
+            await Task.WhenAll(_connections);
+            _listener.Stop();
+            _stop.Dispose();
+        }
+    }
+}
