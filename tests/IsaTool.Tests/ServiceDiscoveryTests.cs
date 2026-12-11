@@ -177,8 +177,12 @@ public class ServiceDiscoveryTests
         if (protocol == "SMTP") Assert.Contains("SMTP EHLO: 250 server", found.Details!);
     }
 
-    [Fact]
-    public async Task ActiveTcp_IdentifiesHttpsWithAnUntrustedCertificate()
+    [Theory]
+    [InlineData(100)]
+    [InlineData(200)]
+    [InlineData(300)]
+    [InlineData(1000)]
+    public async Task ActiveTcp_IdentifiesHttpsWithAnUntrustedCertificate(int timeoutMilliseconds)
     {
         using var certificate = CreateCertificate();
         await using var server = new TcpTestServer(async (stream, ct) =>
@@ -190,11 +194,12 @@ public class ServiceDiscoveryTests
             }, ct);
             if ((await ReadLineAsync(ssl, ct)).StartsWith("HEAD ", StringComparison.Ordinal))
             {
+                await Task.Delay(30, ct);
                 await ssl.WriteAsync("HTTP/1.1 200 OK\r\n\r\n"u8.ToArray(), ct);
             }
         });
 
-        var result = await ScanAsync(server.Port, "tcp", true);
+        var result = await ScanAsync(server.Port, "tcp", true, TimeSpan.FromMilliseconds(timeoutMilliseconds));
 
         var found = Assert.Single(result);
         Assert.Contains("HTTPS (implicit TLS, certificate untrusted:", found.Description);
@@ -252,6 +257,32 @@ public class ServiceDiscoveryTests
         Assert.Contains("SMTP (implicit TLS", result.Description);
         Assert.Contains("SMTP EHLO: 250 SIZE 1024", result.Details!);
         Assert.Contains("Certificate subject: CN=localhost", result.Details!);
+    }
+
+    [Fact]
+    public async Task ActiveTcp_GivesTlsGreetingAndSmtpExchangeSeparateTimeouts()
+    {
+        using var certificate = CreateCertificate();
+        await using var server = new TcpTestServer(async (stream, ct) =>
+        {
+            using var ssl = new SslStream(stream, true);
+            await ssl.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
+            {
+                ServerCertificate = certificate,
+            }, ct);
+            await Task.Delay(180, ct);
+            await ssl.WriteAsync("220 example ESMTP ready\r\n"u8.ToArray(), ct);
+            if ((await ReadLineAsync(ssl, ct)).StartsWith("EHLO", StringComparison.Ordinal))
+            {
+                await Task.Delay(180, ct);
+                await ssl.WriteAsync("250 SIZE 1024\r\n"u8.ToArray(), ct);
+            }
+        });
+
+        var result = Assert.Single(await ScanAsync(server.Port, "tcp", true, TimeSpan.FromMilliseconds(300)));
+
+        Assert.Contains("SMTP (implicit TLS", result.Description);
+        Assert.Contains("SMTP EHLO: 250 SIZE 1024", result.Details!);
     }
 
     [Fact]
@@ -424,10 +455,10 @@ public class ServiceDiscoveryTests
             ServiceDiscovery.ScanAsync(IPAddress.Loopback, [12345], "both", true, TimeSpan.FromSeconds(1), ct: stop.Token));
     }
 
-    private static async Task<List<ServiceResult>> ScanAsync(int port, string transport, bool active)
+    private static async Task<List<ServiceResult>> ScanAsync(int port, string transport, bool active, TimeSpan? timeout = null)
     {
         var results = new List<ServiceResult>();
-        await ServiceDiscovery.ScanAsync(IPAddress.Loopback, [port], transport, active, TimeSpan.FromSeconds(1),
+        await ServiceDiscovery.ScanAsync(IPAddress.Loopback, [port], transport, active, timeout ?? TimeSpan.FromSeconds(1),
             new InlineProgress<ServiceResult>(results.Add));
         return results;
     }

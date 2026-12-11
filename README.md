@@ -71,7 +71,8 @@ so a certificate valid only for a hostname will be reported as untrusted.
 Detection depends on server responses and is not exhaustive. An unidentified open TCP
 port is reported as unknown; a UDP port without a recognized response is inconclusive.
 In active mode, the initial unsolicited TCP greeting is given up to 300 ms; slower
-greetings may not be identified.
+greetings may not be identified. Implicit TLS probing uses separate time budgets for
+the connection and handshake, the greeting, and the subsequent application exchange.
 
 When available, discovery displays service greetings, NATS server names and versions,
 SMTP EHLO capabilities, HTTP status and selected headers (`Server`, `Content-Type`,

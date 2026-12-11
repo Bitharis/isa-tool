@@ -370,27 +370,29 @@ public static class ServiceDiscovery
 
     private static async Task<string?> ProbeTlsAsync(IPAddress address, int port, List<string> details, TimeSpan timeout, CancellationToken ct)
     {
-        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        limit.CancelAfter(timeout);
+        using var handshakeLimit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        handshakeLimit.CancelAfter(timeout);
         using var client = new TcpClient(address.AddressFamily);
         try
         {
-            await client.ConnectAsync(address, port, limit.Token).ConfigureAwait(false);
+            await client.ConnectAsync(address, port, handshakeLimit.Token).ConfigureAwait(false);
             SslPolicyErrors errors = SslPolicyErrors.None;
             using var ssl = new SslStream(client.GetStream(), false, (_, _, _, e) => { errors = e; return true; });
-            await ssl.AuthenticateAsClientAsync(new SslClientAuthenticationOptions { TargetHost = address.ToString() }, limit.Token).ConfigureAwait(false);
+            await ssl.AuthenticateAsClientAsync(new SslClientAuthenticationOptions { TargetHost = address.ToString() }, handshakeLimit.Token).ConfigureAwait(false);
             var security = TlsDescription("implicit TLS", errors);
             var tlsDetails = new List<string>();
             AddTlsDetails(ssl, tlsDetails);
             try
             {
                 var bannerTimeout = TimeSpan.FromMilliseconds(Math.Min(timeout.TotalMilliseconds, 300));
-                var banner = await ReadLineWithTimeoutAsync(ssl, bannerTimeout, limit.Token).ConfigureAwait(false);
+                var banner = await ReadLineWithTimeoutAsync(ssl, bannerTimeout, ct).ConfigureAwait(false);
                 if (banner?.StartsWith("220-", StringComparison.Ordinal) == true)
                 {
-                    var continuation = await ReadReplyWithTimeoutAsync(ssl, "220", bannerTimeout, limit.Token).ConfigureAwait(false);
+                    var continuation = await ReadReplyWithTimeoutAsync(ssl, "220", bannerTimeout, ct).ConfigureAwait(false);
                     banner += "\n" + continuation;
                 }
+                using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                limit.CancelAfter(timeout);
                 var service = IdentifyBanner(banner);
                 if (service is not null)
                 {
