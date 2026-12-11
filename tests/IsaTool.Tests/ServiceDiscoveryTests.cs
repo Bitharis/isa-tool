@@ -339,7 +339,7 @@ public class ServiceDiscoveryTests
         var port = ((IPEndPoint)udp.Client.LocalEndPoint!).Port;
         var server = Task.Run(async () =>
         {
-            while (!stop.IsCancellationRequested)
+            while (true)
             {
                 var request = await udp.ReceiveAsync(stop.Token);
                 byte[]? response = null;
