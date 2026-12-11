@@ -10,30 +10,16 @@ using IsaTool.App.Features.Plugins;
 using IsaTool.App.Features.PortScan;
 using IsaTool.App.Features.Proxy;
 using IsaTool.App.Features.Ping;
+using IsaTool.App.Features.ServiceDiscovery;
 using IsaTool.App.Features.SystemMonitor;
+using IsaTool.App.Features.Themes;
 using IsaTool.App.Features.Tls;
 using IsaTool.App.Shell;
+using IsaTool.Core.Settings;
 using Terminal.Gui.App;
 using Terminal.Gui.Input;
 using Terminal.Gui.ViewBase;
 using Terminal.Gui.Views;
-
-Func<FeatureView>[] features =
-[
-    () => new HttpView(),
-    () => new DnsView(),
-    () => new TlsView(),
-    () => new PortScanView(),
-    () => new PingView(),
-    () => new LogViewerView(),
-    () => new SystemMonitorView(),
-    () => new HealthMonitorView(),
-    () => new DecodersView(),
-    () => new ProxyView(),
-    () => new PluginsView(),
-    () => new AssessmentView(),
-    () => new HelpView(),
-];
 
 Splash.Show(args);
 
@@ -43,13 +29,31 @@ PluginHost.Shared.Reload();
 FlowFormatter.CustomDecoder = PluginHost.Shared.TryDecode;
 FeatureView.Application = app;
 
-var titles = features.Select(f => { using var v = f(); return v.FeatureName; }).ToList();
-
 using Window window = new() { Title = "IsaTool - troubleshooting multi-tool (Ctrl+Q quits)" };
+var host = new FrameView { X = 23, Y = 0, Width = Dim.Fill(), Height = Dim.Fill() };
+var appearance = new AppearanceController(window, host, SettingsStore.DefaultDirectory);
+Func<FeatureView>[] features =
+[
+    () => new HttpView(),
+    () => new DnsView(),
+    () => new TlsView(),
+    () => new PortScanView(),
+    () => new ServiceDiscoveryView(),
+    () => new PingView(),
+    () => new LogViewerView(),
+    () => new SystemMonitorView(),
+    () => new HealthMonitorView(),
+    () => new DecodersView(),
+    () => new ProxyView(),
+    () => new PluginsView(),
+    () => new AssessmentView(),
+    () => new HelpView(),
+    () => new ThemesView(appearance),
+];
+var titles = features.Select(f => { using var v = f(); return v.FeatureName; }).ToList();
 var list = new ListView { X = 0, Y = 0, Width = 22, Height = Dim.Fill() };
 list.SetSource(new ObservableCollection<string>(titles));
 
-var host = new FrameView { X = 23, Y = 0, Width = Dim.Fill(), Height = Dim.Fill() };
 FeatureView? current = null;
 
 void Show(int index)

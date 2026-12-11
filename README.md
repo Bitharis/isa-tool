@@ -35,12 +35,16 @@ The binary is named `isatool`.
 
 Pick a tool from the list on the left (Up/Down). Press Tab to enter the right pane, Shift+Tab to return to the list, or F6 to switch panes directly. Inside the right pane, Tab moves between fields and buttons; Enter presses a button. Ctrl+Q quits. The in-app **Help** entry has the same reference.
 
+Choose **Themes** to switch between Default, Matrix (green on black), and Red Team
+(light text with red accents). The selection is saved for the next launch.
+
 | Tool | Purpose |
 |---|---|
 | HTTP client | Request with method, headers, body; shows redirect chain, timing, headers, body |
 | DNS lookup | A, AAAA, CNAME, MX, NS, TXT, SOA, PTR against system or a chosen DNS server |
 | TLS certificate | Chain, validity/expiry, SANs, protocol, cipher, chain errors |
 | Port scan | TCP connect scan, e.g. `22,80,443,8000-8100` |
+| Service discovery | Identify supported TCP and UDP services, including TLS and STARTTLS |
 | Ping / traceroute | ICMP ping and TTL-based traceroute (no root needed) |
 | Log viewer | Tail a file, text or regex filter, follow mode |
 | Processes | Live process list sorted by CPU or memory |
@@ -48,6 +52,34 @@ Pick a tool from the list on the left (Up/Down). Press Tab to enter the right pa
 | Decoders | JSON formatter, JWT decoder (no signature verification), Base64 |
 | Intercepting proxy | Loopback HTTP/HTTPS proxy that decrypts and records traffic (see below) |
 | Assessment | Save named scopes, run basic checks, compare results and export reports |
+
+### Service discovery
+
+Enter an IPv4 or IPv6 address and ports or ranges, and select `tcp`, `udp`, or `both`.
+`passive` mode reads TCP greetings only; UDP requires `active` mode. Active mode sends
+identification requests and TLS handshakes, which may be logged or trigger rate limits.
+The timeout applies to individual probe attempts, not the entire scan. Only scan
+systems you are authorized to test.
+
+The built-in probes recognize HTTP/1.x and HTTPS, NATS, SMTP, FTP, IMAP, POP3, SSH and Redis
+over TCP, plus DNS and NTP over UDP. TLS inspection includes implicit TLS and
+SMTP, FTP, IMAP and POP3 upgrades and NATS TLS after INFO where advertised.
+Certificates are checked but
+untrusted certificates are accepted for identification and reported as untrusted;
+this does not establish server identity. An IP address is used for TLS validation,
+so a certificate valid only for a hostname will be reported as untrusted.
+Detection depends on server responses and is not exhaustive. An unidentified open TCP
+port is reported as unknown; a UDP port without a recognized response is inconclusive.
+In active mode, the initial unsolicited TCP greeting is given up to 300 ms; slower
+greetings may not be identified. Implicit TLS probing uses separate time budgets for
+the connection and handshake, the greeting, and the subsequent application exchange.
+
+When available, discovery displays service greetings, NATS server names and versions,
+SMTP EHLO capabilities, HTTP status and selected headers (`Server`, `Content-Type`,
+`Date`, `X-Powered-By`, and `Via`), TLS protocol and certificate subject, issuer and
+expiry, and NTP version and stratum. Sensitive headers such as `Set-Cookie` are not
+displayed. Passive mode only reports information in unsolicited TCP greetings; the
+other details require active probing and may be absent when a service does not provide them.
 
 ### Assessments
 

@@ -8,6 +8,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="IsaTool.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\IsaTool.Core\IsaTool.Core.csproj" />
     <ProjectReference Include="..\IsaTool.Plugins.Abstractions\IsaTool.Plugins.Abstractions.csproj" />
   </ItemGroup>

@@ -1,4 +1,5 @@
 using Terminal.Gui.App;
+using Terminal.Gui.Drawing;
 using Terminal.Gui.ViewBase;
 using Terminal.Gui.Views;
 
@@ -26,6 +27,14 @@ public abstract class FeatureView : View
             Height = Dim.Fill(),
             ReadOnly = true,
             WordWrap = false,
+        };
+        _output.GettingAttributeForRole += (_, args) =>
+        {
+            if (args.Role == VisualRole.ReadOnly)
+            {
+                args.Result = _output.GetAttributeForRole(VisualRole.Normal);
+                args.Handled = true;
+            }
         };
     }
 
@@ -139,18 +148,24 @@ public abstract class FeatureView : View
     {
         _cts?.Cancel();
         _cts = new CancellationTokenSource();
+        var current = _cts;
         try
         {
-            await action(_cts.Token).ConfigureAwait(false);
+            await action(current.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
-            AppendOutput("\n[stopped]\n");
+            AppendRunOutput("\n[stopped]\n");
         }
         catch (Exception ex)
         {
-            AppendOutput($"\n[error] {ex.Message}\n");
+            AppendRunOutput($"\n[error] {ex.Message}\n");
         }
+
+        void AppendRunOutput(string text) => Invoke(() =>
+        {
+            if (ReferenceEquals(_cts, current)) _output.Text = _output.Text + text;
+        });
     }
 
     protected override void Dispose(bool disposing)
