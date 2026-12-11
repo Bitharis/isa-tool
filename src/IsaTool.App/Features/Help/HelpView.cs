@@ -65,6 +65,7 @@ public sealed class HelpView : FeatureView
                             website security headers/cookies and only the TCP ports you
                             choose. Type I AM AUTHORIZED before running. Load saved scopes,
                             compare runs or export JSON/HTML reports.
+          Themes            Choose Default, Matrix or Red Team and save the selection.
 
         Long-running tools (scan, ping, follow, monitors, assessment) stop with the Stop
         button or when you switch to another tool.

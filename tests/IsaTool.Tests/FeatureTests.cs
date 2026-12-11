@@ -8,12 +8,14 @@ using IsaTool.App.Features.Help;
 using IsaTool.App.Features.Http;
 using IsaTool.App.Features.LogViewer;
 using IsaTool.App.Features.PortScan;
+using IsaTool.App.Shell;
 using IsaTool.Core.Hosts;
 using IsaTool.Core.Settings;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Terminal.Gui.Drawing;
+using Terminal.Gui.Views;
 
 namespace IsaTool.Tests;
 
@@ -33,6 +35,144 @@ public class FeatureTests
 
         Assert.Equal(normal, actual);
         Assert.NotEqual(actual.Foreground, actual.Background);
+    }
+
+    [Fact]
+    public void Themes_ApplyToControlsAndPersistAcrossLaunches()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
+        try
+        {
+            using var window = new Window();
+            var list = new ListView();
+            var host = new FrameView();
+            var field = new TextField();
+            using var help = new HelpView();
+            window.Add(list, host);
+            host.Add(field, help);
+            var defaultNormal = window.GetAttributeForRole(VisualRole.Normal);
+            var defaultBorder = window.Border.View!.GetScheme().Normal;
+            var appearance = new AppearanceController(window, host, directory);
+
+            appearance.Select(AppTheme.Matrix);
+
+            var matrix = window.GetAttributeForRole(VisualRole.Normal);
+            Assert.NotEqual(defaultNormal, matrix);
+            Assert.Equal(matrix, list.GetAttributeForRole(VisualRole.Normal));
+            Assert.Equal(matrix, host.GetAttributeForRole(VisualRole.Normal));
+            Assert.Equal(matrix, field.GetScheme().Normal);
+            Assert.Equal(matrix, Assert.Single(help.SubViews).GetAttributeForRole(VisualRole.ReadOnly));
+            Assert.NotEqual(matrix, window.Border.View.GetScheme().Normal);
+
+            using var nextWindow = new Window();
+            using var nextHost = new FrameView();
+            var restored = new AppearanceController(nextWindow, nextHost, directory);
+            Assert.Equal(AppTheme.Matrix, restored.Current);
+            Assert.Equal(matrix, nextWindow.GetAttributeForRole(VisualRole.Normal));
+
+            restored.Select(AppTheme.RedTeam);
+            Assert.NotEqual(matrix, nextWindow.GetAttributeForRole(VisualRole.Normal));
+            restored.Select(AppTheme.Default);
+            Assert.Equal(defaultNormal, nextWindow.GetAttributeForRole(VisualRole.Normal));
+            Assert.Equal(defaultBorder, nextWindow.Border.View!.GetScheme().Normal);
+        }
+        finally
+        {
+            if (Directory.Exists(directory)) Directory.Delete(directory, true);
+        }
+    }
+
+    [Theory]
+    [InlineData("{bad json")]
+    [InlineData("{\"Theme\":\"Unknown\"}")]
+    [InlineData("{}")]
+    public void Themes_ReportInvalidSavedSettings(string content)
+    {
+        var directory = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
+        Directory.CreateDirectory(directory);
+        try
+        {
+            File.WriteAllText(Path.Combine(directory, "appearance.json"), content);
+            using var window = new Window { Title = "Test" };
+            using var host = new FrameView();
+            var appearance = new AppearanceController(window, host, directory);
+
+            Assert.Equal(AppTheme.Default, appearance.Current);
+            Assert.Contains("Could not load theme settings", appearance.Warning);
+            Assert.Contains("theme settings error", window.Title);
+            appearance.Select(AppTheme.RedTeam);
+            Assert.Null(appearance.Warning);
+            Assert.Equal("Test", window.Title);
+        }
+        finally
+        {
+            Directory.Delete(directory, true);
+        }
+    }
+
+    [Fact]
+    public void Themes_DoNotChangeWhenSavingFails()
+    {
+        var path = Path.GetTempFileName();
+        try
+        {
+            using var window = new Window();
+            using var host = new FrameView();
+            var appearance = new AppearanceController(window, host, path);
+            var original = window.GetAttributeForRole(VisualRole.Normal);
+
+            Assert.ThrowsAny<IOException>(() => appearance.Select(AppTheme.Matrix));
+            Assert.Equal(AppTheme.Default, appearance.Current);
+            Assert.Equal(original, window.GetAttributeForRole(VisualRole.Normal));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Theory]
+    [InlineData(AppTheme.Matrix)]
+    [InlineData(AppTheme.RedTeam)]
+    public void Themes_KeepTextAndSelectionsReadable(AppTheme theme)
+    {
+        var directory = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
+        try
+        {
+            using var window = new Window();
+            using var host = new FrameView();
+            var appearance = new AppearanceController(window, host, directory);
+            appearance.Select(theme);
+            var scheme = window.GetScheme();
+
+            foreach (var attribute in new[] { scheme.Normal, scheme.HotNormal, scheme.Focus, scheme.Editable, scheme.ReadOnly, window.Border.View!.GetScheme().Normal })
+            {
+                Assert.True(Contrast(attribute.Foreground, attribute.Background) >= 4.5,
+                    $"Insufficient contrast for {theme}: {attribute}.");
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(directory)) Directory.Delete(directory, true);
+        }
+    }
+
+    private static double Contrast(Color first, Color second)
+    {
+        static double Luminance(Color color)
+        {
+            static double Linear(byte value)
+            {
+                var channel = value / 255.0;
+                return channel <= 0.04045 ? channel / 12.92 : Math.Pow((channel + 0.055) / 1.055, 2.4);
+            }
+
+            return (0.2126 * Linear(color.R)) + (0.7152 * Linear(color.G)) + (0.0722 * Linear(color.B));
+        }
+
+        var a = Luminance(first);
+        var b = Luminance(second);
+        return (Math.Max(a, b) + 0.05) / (Math.Min(a, b) + 0.05);
     }
 
     [Fact]
