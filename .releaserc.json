@@ -1,0 +1,25 @@
+{
+  "branches": ["main"],
+  "plugins": [
+    [
+      "@semantic-release/commit-analyzer",
+      {
+        "preset": "conventionalcommits",
+        "releaseRules": [
+          { "breaking": true, "release": "major" },
+          { "type": "feat", "release": "minor" },
+          { "type": "*", "release": "patch" }
+        ]
+      }
+    ],
+    ["@semantic-release/release-notes-generator", { "preset": "conventionalcommits" }],
+    [
+      "@semantic-release/github",
+      {
+        "assets": ["release-assets/isatool-win-x64.zip", "release-assets/isatool-linux-x64.tar.gz"],
+        "successComment": false,
+        "failComment": false
+      }
+    ]
+  ]
+}

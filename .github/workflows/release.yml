@@ -2,14 +2,20 @@ name: release
 
 on:
   push:
-    tags:
-      - 'v*.*.*'
+    branches:
+      - main
+  workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
   publish:
+    if: github.ref == 'refs/heads/main'
     strategy:
       matrix:
         include:
@@ -33,17 +39,30 @@ jobs:
         with:
           name: release-${{ matrix.rid }}
           path: isatool-${{ matrix.rid }}.*
+          if-no-files-found: error
 
   github-release:
     needs: publish
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/download-artifact@v4
         with:
           pattern: release-*
           merge-multiple: true
           path: release-assets
-      - uses: softprops/action-gh-release@v2
+      - name: Verify release packages
+        run: |
+          test -s release-assets/isatool-win-x64.zip
+          test -s release-assets/isatool-linux-x64.tar.gz
+      - name: Create release from conventional commits
+        uses: cycjimmy/semantic-release-action@v8
         with:
-          files: release-assets/*
-          generate_release_notes: true
+          semantic_version: 25
+          extra_plugins: conventional-changelog-conventionalcommits@8
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
