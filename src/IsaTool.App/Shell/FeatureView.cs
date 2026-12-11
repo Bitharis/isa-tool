@@ -1,4 +1,5 @@
 using Terminal.Gui.App;
+using Terminal.Gui.Drawing;
 using Terminal.Gui.ViewBase;
 using Terminal.Gui.Views;
 
@@ -26,6 +27,14 @@ public abstract class FeatureView : View
             Height = Dim.Fill(),
             ReadOnly = true,
             WordWrap = false,
+        };
+        _output.GettingAttributeForRole += (_, args) =>
+        {
+            if (args.Role == VisualRole.ReadOnly)
+            {
+                args.Result = _output.GetAttributeForRole(VisualRole.Normal);
+                args.Handled = true;
+            }
         };
     }
 

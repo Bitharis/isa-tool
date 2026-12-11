@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using IsaTool.App.Features.Decoders;
+using IsaTool.App.Features.Help;
 using IsaTool.App.Features.Http;
 using IsaTool.App.Features.LogViewer;
 using IsaTool.App.Features.PortScan;
@@ -12,12 +13,28 @@ using IsaTool.Core.Settings;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
+using Terminal.Gui.Drawing;
 
 namespace IsaTool.Tests;
 
 /// <summary>Tests shared feature utility behavior.</summary>
 public class FeatureTests
 {
+    [Fact]
+    public void ReadOnlyOutput_UsesReadableThemeColors()
+    {
+        using var view = new HelpView();
+        var output = Assert.Single(view.SubViews);
+        var normal = new Terminal.Gui.Drawing.Attribute(ColorName16.White, ColorName16.Black);
+        var invisible = new Terminal.Gui.Drawing.Attribute(ColorName16.Gray, ColorName16.Gray);
+        output.SetScheme(new Scheme { Normal = normal, ReadOnly = invisible });
+
+        var actual = output.GetAttributeForRole(VisualRole.ReadOnly);
+
+        Assert.Equal(normal, actual);
+        Assert.NotEqual(actual.Foreground, actual.Background);
+    }
+
     [Fact]
     public void Base64_RoundTrips()
     {
