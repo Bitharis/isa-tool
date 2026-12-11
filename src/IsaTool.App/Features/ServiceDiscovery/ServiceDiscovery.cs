@@ -89,7 +89,7 @@ public static class ServiceDiscovery
         {
             return null;
         }
-        catch (SocketException ex) when (ex.SocketErrorCode is SocketError.ConnectionRefused or SocketError.TimedOut)
+        catch (SocketException)
         {
             return null;
         }
