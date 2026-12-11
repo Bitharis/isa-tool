@@ -15,7 +15,9 @@ Cross-platform (Windows and Linux) terminal UI multi-tool for troubleshooting so
 
 ## Build and run
 
-Requires the .NET 10 SDK.
+Prebuilt Windows x64 and Linux x64 archives are available on the [Releases](../../releases) page.
+
+Building from source requires the .NET 10 SDK.
 
 ```
 dotnet run --project src/IsaTool.App
