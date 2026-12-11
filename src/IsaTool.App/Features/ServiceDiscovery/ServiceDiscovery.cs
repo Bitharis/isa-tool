@@ -141,14 +141,14 @@ public static class ServiceDiscovery
             }
         }
 
-        var http = await ProbeHttpOrRedisAsync(address, port, details, timeout, ct).ConfigureAwait(false);
-        if (http is not null)
+        var tls = await ProbeTlsAsync(address, port, details, timeout, ct).ConfigureAwait(false);
+        if (tls is not null)
         {
-            return new ServiceResult(port, "tcp", $"open - {http}", details);
+            return new ServiceResult(port, "tcp", $"open - {tls}", details);
         }
 
-        var tls = await ProbeTlsAsync(address, port, details, timeout, ct).ConfigureAwait(false);
-        return new ServiceResult(port, "tcp", tls is null ? "open - unknown" : $"open - {tls}", details);
+        var http = await ProbeHttpOrRedisAsync(address, port, details, timeout, ct).ConfigureAwait(false);
+        return new ServiceResult(port, "tcp", http is null ? "open - unknown" : $"open - {http}", details);
     }
 
     private static async Task<string?> ProbeGreetingAsync(IPAddress address, int port, List<string> details, TimeSpan timeout, CancellationToken ct)
