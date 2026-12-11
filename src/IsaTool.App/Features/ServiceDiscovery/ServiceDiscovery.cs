@@ -526,7 +526,7 @@ public static class ServiceDiscovery
         return capabilities;
     }
 
-    private static async Task<string> ReadReplyAsync(Stream stream, string code, CancellationToken ct)
+    private static async Task<string> ReadReplyAsync(Stream stream, string code, CancellationToken ct, bool multiline = false)
     {
         var reply = new StringBuilder();
         for (var i = 0; i < 100; i++)
@@ -534,7 +534,15 @@ public static class ServiceDiscovery
             var line = await ReadLineAsync(stream, ct).ConfigureAwait(false);
             if (line is null) break;
             reply.AppendLine(line);
-            if (!line.StartsWith(code + "-", StringComparison.Ordinal)) break;
+            if (multiline)
+            {
+                if (line.StartsWith(code + " ", StringComparison.Ordinal)) break;
+            }
+            else if (line.StartsWith(code + "-", StringComparison.Ordinal))
+            {
+                multiline = true;
+            }
+            else break;
         }
 
         return reply.ToString();
@@ -567,7 +575,7 @@ public static class ServiceDiscovery
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
         limit.CancelAfter(timeout);
-        try { return await ReadReplyAsync(stream, code, limit.Token).ConfigureAwait(false); }
+        try { return await ReadReplyAsync(stream, code, limit.Token, multiline: true).ConfigureAwait(false); }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return string.Empty; }
         catch (IOException) { return string.Empty; }
     }

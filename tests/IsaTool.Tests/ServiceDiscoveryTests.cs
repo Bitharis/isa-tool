@@ -19,6 +19,7 @@ public class ServiceDiscoveryTests
     [InlineData("+OK POP3 ready\r\n", "POP3")]
     [InlineData("220 example ESMTP ready\r\n", "SMTP")]
     [InlineData("220-example ready\r\n220 ESMTP ready\r\n", "SMTP")]
+    [InlineData("220-Welcome\r\nWelcome to our server\r\n123 other\r\n220 FTP ready\r\n", "FTP")]
     [InlineData("220 example FTP ready\r\n", "FTP")]
     [InlineData("220 example ready\r\n", "unknown")]
     public async Task PassiveTcp_IdentifiesOnlyRecognizableBanners(string banner, string expected)
@@ -141,13 +142,18 @@ public class ServiceDiscoveryTests
     }
 
     [Theory]
-    [InlineData("SMTP")]
-    [InlineData("FTP")]
-    public async Task ActiveTcp_IdentifiesGeneric220Greetings(string protocol)
+    [InlineData("SMTP", false)]
+    [InlineData("SMTP", true)]
+    [InlineData("FTP", false)]
+    [InlineData("FTP", true)]
+    public async Task ActiveTcp_IdentifiesGeneric220Greetings(string protocol, bool multiline)
     {
         await using var server = new TcpTestServer(async (stream, ct) =>
         {
-            await stream.WriteAsync("220 server ready\r\n"u8.ToArray(), ct);
+            var greeting = multiline
+                ? "220-Welcome\r\nWelcome to our server\r\n123 other\r\n220 Ready\r\n"
+                : "220 server ready\r\n";
+            await stream.WriteAsync(Encoding.ASCII.GetBytes(greeting), ct);
             var command = await ReadLineAsync(stream, ct);
             if (protocol == "SMTP" && command.StartsWith("EHLO", StringComparison.Ordinal))
             {
@@ -160,7 +166,10 @@ public class ServiceDiscoveryTests
             }
             else if (protocol == "FTP" && command == "SYST")
             {
-                await stream.WriteAsync("215 UNIX Type: L8\r\n"u8.ToArray(), ct);
+                var reply = multiline
+                    ? "215-UNIX\r\nAdditional information\r\n215 UNIX Type: L8\r\n"
+                    : "215 UNIX Type: L8\r\n";
+                await stream.WriteAsync(Encoding.ASCII.GetBytes(reply), ct);
                 await ReadLineAsync(stream, ct);
                 await stream.WriteAsync("500 unsupported\r\n"u8.ToArray(), ct);
             }
@@ -260,6 +269,26 @@ public class ServiceDiscoveryTests
     }
 
     [Fact]
+    public async Task ActiveTcp_IdentifiesMultilineFtpGreetingOverImplicitTls()
+    {
+        using var certificate = CreateCertificate();
+        await using var server = new TcpTestServer(async (stream, ct) =>
+        {
+            using var ssl = new SslStream(stream, true);
+            await ssl.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
+            {
+                ServerCertificate = certificate,
+            }, ct);
+            await ssl.WriteAsync("220-Welcome\r\nWelcome to our server\r\n123 other\r\n220 FTP ready\r\n"u8.ToArray(), ct);
+        });
+
+        var result = Assert.Single(await ScanAsync(server.Port, "tcp", true));
+
+        Assert.Contains("FTP (implicit TLS", result.Description);
+        Assert.Contains("Banner: 220 FTP ready", result.Details!);
+    }
+
+    [Fact]
     public async Task ActiveTcp_GivesTlsGreetingAndSmtpExchangeSeparateTimeouts()
     {
         using var certificate = CreateCertificate();
@@ -328,6 +357,8 @@ public class ServiceDiscoveryTests
     [Theory]
     [InlineData("SMTP", "220 example ESMTP ready\r\n", "EHLO", "250-example\r\n250 STARTTLS\r\n", "STARTTLS", "220 Ready\r\n")]
     [InlineData("FTP", "220 example FTP ready\r\n", "AUTH TLS", "234 Ready\r\n", null, null)]
+    [InlineData("FTP", "220 example FTP ready\r\n", "AUTH TLS", "234-Starting TLS\r\nAdditional information\r\n234 Ready\r\n", null, null)]
+    [InlineData("FTP", "220-Welcome to FTP\r\nWelcome to our server\r\n123 other\r\n220 Ready\r\n", "AUTH TLS", "234-Starting TLS\r\nAdditional information\r\n234 Ready\r\n", null, null)]
     [InlineData("IMAP", "* OK IMAP ready\r\n", "a001 STARTTLS", "* OK notice\r\na001 OK Ready\r\n", null, null)]
     [InlineData("POP3", "+OK POP3 ready\r\n", "STLS", "+OK Ready\r\n", null, null)]
     public async Task ActiveTcp_IdentifiesStartTls(
