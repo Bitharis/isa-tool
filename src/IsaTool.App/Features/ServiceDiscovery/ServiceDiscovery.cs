@@ -386,6 +386,11 @@ public static class ServiceDiscovery
             {
                 var bannerTimeout = TimeSpan.FromMilliseconds(Math.Min(timeout.TotalMilliseconds, 300));
                 var banner = await ReadLineWithTimeoutAsync(ssl, bannerTimeout, limit.Token).ConfigureAwait(false);
+                if (banner?.StartsWith("220-", StringComparison.Ordinal) == true)
+                {
+                    var continuation = await ReadReplyWithTimeoutAsync(ssl, "220", bannerTimeout, limit.Token).ConfigureAwait(false);
+                    banner += "\n" + continuation;
+                }
                 var service = IdentifyBanner(banner);
                 if (service is not null)
                 {
