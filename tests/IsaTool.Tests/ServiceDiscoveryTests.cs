@@ -491,8 +491,18 @@ public class ServiceDiscoveryTests
         {
             using (client)
             {
-                try { await handle(client.GetStream(), _stop.Token); }
+                var stream = client.GetStream();
+                try { await handle(stream, _stop.Token); }
                 catch (Exception ex) when (ex is IOException or AuthenticationException or OperationCanceledException) { }
+                try
+                {
+                    client.Client.Shutdown(SocketShutdown.Send);
+                    using var drain = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
+                    drain.CancelAfter(TimeSpan.FromSeconds(2));
+                    var buffer = new byte[256];
+                    while (await stream.ReadAsync(buffer.AsMemory(), drain.Token) > 0) { }
+                }
+                catch (Exception ex) when (ex is IOException or SocketException or OperationCanceledException) { }
             }
         }
 
