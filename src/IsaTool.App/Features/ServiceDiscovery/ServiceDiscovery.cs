@@ -488,9 +488,12 @@ public static class ServiceDiscovery
             }
 
             await WriteAsync(stream, command, limit.Token).ConfigureAwait(false);
-            var reply = service == "IMAP"
-                ? await ReadTaggedReplyAsync(stream, "a001 ", limit.Token).ConfigureAwait(false)
-                : await ReadLineAsync(stream, limit.Token).ConfigureAwait(false);
+            var reply = service switch
+            {
+                "IMAP" => await ReadTaggedReplyAsync(stream, "a001 ", limit.Token).ConfigureAwait(false),
+                "SMTP" or "FTP" => await ReadReplyAsync(stream, success, limit.Token).ConfigureAwait(false),
+                _ => await ReadLineAsync(stream, limit.Token).ConfigureAwait(false),
+            };
             if (reply?.StartsWith(success, StringComparison.OrdinalIgnoreCase) != true) return string.Empty;
 
             SslPolicyErrors errors = SslPolicyErrors.None;
